@@ -387,6 +387,7 @@ def normalize_and_pad(
     maxlen: int,
     writers: np.ndarray = None,
     mode: str = "global",
+    return_stats: bool = False,
 ):
     """Per-channel standardize then post-pad/truncate to ``maxlen``.
 
@@ -419,6 +420,9 @@ def normalize_and_pad(
     rather than an adaptation, so it is not offered.
 
     Returns the full padded tensor; callers slice it with the index splits.
+    With ``return_stats`` it returns ``(tensor, stats)``, where ``stats`` is
+    the ``(mean, scale)`` of the train-fitted scaler in ``"global"`` mode and
+    ``None`` in the other two, which have no single scaler.
     """
     if mode not in ("global", "per_sample", "per_writer"):
         raise ValueError(f"unknown normalization mode: {mode!r}")
@@ -430,6 +434,7 @@ def normalize_and_pad(
             "normalizing - the published OnHW-chars archive contains a few."
         )
 
+    stats = None
     if mode == "per_sample":
         x_norm = [
             (
@@ -472,10 +477,12 @@ def normalize_and_pad(
         scaler = StandardScaler()
         scaler.fit(np.vstack([x[i] for i in train_idx]))  # fit on train timesteps only
         x_norm = [scaler.transform(s).astype(np.float32) for s in x]
+        stats = (scaler.mean_, scaler.scale_)
 
-    return pad_sequences(
+    padded = pad_sequences(
         x_norm, maxlen=maxlen, padding="post", truncating="post", dtype="float32"
     )
+    return (padded, stats) if return_stats else padded
 
 
 # --------------------------------------------------------------------------- #
@@ -792,8 +799,13 @@ def train_eval(
     batch: int,
     label_smoothing: float = 0.0,
     lr_schedule: bool = False,
+    fit_targets=None,
 ) -> Dict[str, float]:
     """Train one model and report train/val/test accuracy.
+
+    ``fit_targets`` replaces ``Y[tr]`` as the training target, row for row
+    (soft targets from ``imu2text.distill``). Validation, early stopping and
+    every reported accuracy still use the labels in ``Y``.
 
     Two accuracy levers beyond the legacy defaults:
 
@@ -830,7 +842,7 @@ def train_eval(
     t0 = time.time()
     fitted = model.fit(
         X[tr],
-        Y[tr],
+        Y[tr] if fit_targets is None else fit_targets,
         validation_data=(X[va], Y[va]),
         epochs=epochs,
         batch_size=batch,
@@ -857,6 +869,7 @@ def train_eval(
         # Per-epoch loss and accuracy (training and validation), so a saved
         # run can draw its training curves without retraining.
         "history": {k: [float(v) for v in vals] for k, vals in fitted.history.items()},
+        "keras_model": model,
     }
     print(
         f"  [{name}] done: test={result['test_acc']:.2f}% "
@@ -1111,6 +1124,37 @@ def main() -> None:
         "without retraining",
     )
     ap.add_argument(
+        "--save-weights",
+        default=None,
+        metavar="PATH",
+        help="write the selected model's weights (name it *.weights.h5, "
+        "which git ignores) and a .meta.npz beside it, so the run can "
+        "teach a --distill student. Needs --norm global",
+    )
+    ap.add_argument(
+        "--distill",
+        nargs="+",
+        default=None,
+        metavar="WEIGHTS",
+        help="train on the mean class probabilities of these --save-weights "
+        "teachers, mixed with the labels by --distill-alpha. Teachers must "
+        "come from the same split, --split-seed, --max-len and network size",
+    )
+    ap.add_argument(
+        "--distill-alpha",
+        type=float,
+        default=0.7,
+        help="--distill: weight on the teachers' probabilities (0 = labels "
+        "only, 1 = teachers only)",
+    )
+    ap.add_argument(
+        "--distill-temperature",
+        type=float,
+        default=1.0,
+        help="--distill: flatten the teachers' mean probabilities, "
+        "p ** (1 / T) renormalised; 1 leaves them as they are",
+    )
+    ap.add_argument(
         "--error-analysis",
         action="store_true",
         help="after training, break the test errors down by "
@@ -1125,6 +1169,10 @@ def main() -> None:
         "use it when comparing configurations",
     )
     args = ap.parse_args()
+    if (args.save_weights or args.distill) and args.norm != "global":
+        raise SystemExit("--save-weights and --distill need --norm global")
+    if args.distill and len(args.models) != 1:
+        raise SystemExit("--distill trains one student: pass a single --models")
 
     RNN_UNITS, RNN_LAYERS = args.rnn_units, args.rnn_layers
     N_CHANNELS = args.channels
@@ -1236,7 +1284,9 @@ def main() -> None:
     maxlen = min(
         int(max(len(x[i]) for i in split[0])), args.max_len
     )  # TRAIN max, capped
-    X = normalize_and_pad(x, split[0], maxlen, writers=writers, mode=args.norm)
+    X, stats = normalize_and_pad(
+        x, split[0], maxlen, writers=writers, mode=args.norm, return_stats=True
+    )
     Y = to_categorical(y, num_classes=n_classes)
 
     extras = []
@@ -1251,6 +1301,11 @@ def main() -> None:
         extras.append(f"label smoothing={args.label_smoothing}")
     if args.lr_schedule:
         extras.append("LR-on-plateau")
+    if args.distill:
+        extras.append(
+            f"distilled from {len(args.distill)} teachers, "
+            f"alpha={args.distill_alpha}, T={args.distill_temperature}"
+        )
     extras_str = (" | " + ", ".join(extras)) if extras else ""
 
     aug_desc = f"x{args.augment}" + (f" ({args.aug_policy})" if args.augment else "")
@@ -1268,6 +1323,39 @@ def main() -> None:
         f"{np.bincount(y[split[2]]).max() / len(split[2]) * 100:.2f}%\n"
     )
 
+    # The protocol is a property of the split that was used, not of --split,
+    # which the official-archive paths ignore. Saying "writer-independent"
+    # under a writer-dependent archive would mislabel the number.
+    if args.onhw_symbols or args.onhw_chars or args.onhw_chars_l or args.both_hands:
+        label = split_desc
+    else:
+        label = "writer-independent" if args.split == "writer" else "random split"
+    run_meta = {
+        "split": label,
+        "split_seed": split_seed,
+        "maxlen": maxlen,
+        "rnn_units": RNN_UNITS,
+        "rnn_layers": RNN_LAYERS,
+    }
+
+    fit_targets = None
+    if args.distill:
+        from . import distill as _distill  # noqa: PLC0415
+
+        # Teachers score the student's own training rows, augmented copies
+        # included, each in the scaling it was trained with. Validation and
+        # test rows are never passed to a teacher.
+        teacher_probas = _distill.teacher_probabilities(
+            args.distill, X[split[0]], stats, BUILDERS, run_meta, classes
+        )
+        fit_targets = _distill.distill_targets(
+            Y[split[0]], teacher_probas, args.distill_alpha, args.distill_temperature
+        )
+        tf.keras.backend.clear_session()
+        # Building the teachers drew from the global generators; reseed so
+        # the student starts from the weights its --seed gives without them.
+        tf.keras.utils.set_random_seed(args.seed)
+
     rows = [
         train_eval(
             m,
@@ -1278,6 +1366,7 @@ def main() -> None:
             args.batch,
             label_smoothing=args.label_smoothing,
             lr_schedule=args.lr_schedule,
+            fit_targets=fit_targets,
         )
         for m in args.models
     ]
@@ -1302,13 +1391,6 @@ def main() -> None:
         for row in table:
             print("\t".join(map(str, row)))
     best = rows[0]
-    # The protocol is a property of the split that was used, not of --split,
-    # which the official-archive paths ignore. Saying "writer-independent"
-    # under a writer-dependent archive would mislabel the number.
-    if args.onhw_symbols or args.onhw_chars or args.onhw_chars_l or args.both_hands:
-        label = split_desc
-    else:
-        label = "writer-independent" if args.split == "writer" else "random split"
     print(
         f"\nSelected by validation: {best['model']} @ {best['test_acc']:.2f}% test "
         f"({n_classes}-class, {label})"
@@ -1353,6 +1435,20 @@ def main() -> None:
             split=label,
         )
         print(f"  wrote predictions to {args.save_predictions}")
+    if args.save_weights:
+        from . import distill as _distill  # noqa: PLC0415
+
+        os.makedirs(os.path.dirname(args.save_weights) or ".", exist_ok=True)
+        _distill.save_teacher(
+            args.save_weights,
+            best["keras_model"],
+            stats,
+            model=best["model"],
+            classes=np.array(classes),
+            seed=args.seed,
+            **run_meta,
+        )
+        print(f"  wrote weights to {args.save_weights}")
     if args.error_analysis:
         error_analysis(best["test_pred"], best["test_true"], classes)
 
