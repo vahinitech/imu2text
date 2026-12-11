@@ -169,6 +169,65 @@ stays available as `--models cnn_bilstm_attn_masked` and is not the default.
 Per seed: [results/masking/summary.md](../results/masking/summary.md), from
 `python -m scripts.compare_seeds`.
 
+### Distilling the seed vote
+
+A vote over five seeds beats any one of them by about 2.6 points, but it
+runs five models per letter. Distillation (Hinton, Vinyals and Dean, 2015)
+trains one model of the same size on the vote's output, so a single model
+keeps part of that gain.
+
+The procedure has two steps, both on the same official fold and split seed:
+
+1. Train the teachers: the normal configuration, one run per seed, with
+   `--save-weights`. Each run writes its weights and a sidecar holding its
+   scaler, class order, split, sequence length and network size.
+2. Train the student: the same configuration plus `--distill` naming the
+   teacher files. Each teacher scores the student's training rows, augmented
+   copies included, in the teacher's own scaling. The student's training
+   target for a row is `(1 - alpha)` times the one-hot label plus `alpha`
+   times the teachers' mean probabilities, softened by the temperature.
+
+```bash
+# a teacher, once per seed
+python -m imu2text.models --models cnn_bilstm_attn \
+    --onhw-chars DATA --case both --dependency indep --fold 0 \
+    --augment 2 --aug-policy extended --label-smoothing 0.1 --lr-schedule \
+    --epochs 30 --seed 0 --split-seed 0 --deterministic \
+    --save-weights teachers/seed0.weights.h5 \
+    --save-predictions results/distill/teacher_seed0.npz
+
+# a student: the same line, without --save-weights, plus
+    --distill teachers/seed*.weights.h5 \
+    --distill-alpha 0.7 --distill-temperature 2
+```
+
+Only training rows get soft targets. Validation and test keep their labels,
+and no teacher sees a test row before scoring. A teacher from another split,
+sequence length or network size is refused, because a different split could
+mean it trained on the student's validation rows. Teacher weights are
+trained on OnHW and stay out of git. The code is `imu2text/distill.py`,
+tested by `tests/test_distill.py`.
+
+Official `both/indep/fold0`, writer-independent, 52 classes,
+`cnn_bilstm_attn`, `--deterministic`, seeds 0 to 4, `alpha` 0.7. The
+teachers are the five runs the students learn from:
+
+| | Teacher | Student, T = 1 | Student, T = 2 |
+|---|--:|--:|--:|
+| Test, mean of 5 seeds | 72.02% | 73.02% | 73.22% |
+| Paired gain over the teacher | | +1.00 (sd 0.87) | +1.19 (sd 0.17) |
+| Seeds ahead | | 4 of 5 | 5 of 5 |
+| Case-insensitive, mean | 84.09% | 84.98% | 85.28% |
+| 5-seed vote | 74.61% | 74.60% | 75.16% |
+
+**One model gains about 1.2 points**, a bit under half of what the vote
+gains. Temperature 2 is the one to use: its mean is only 0.2 points above
+temperature 1, but every seed gains between 1.0 and 1.4 points, where
+temperature 1 ranges from 0 to 2.1. This is fold 0 only; the other folds
+need their own teachers. Per seed:
+[results/distill/summary_t1.md](../results/distill/summary_t1.md) and
+[summary_t2.md](../results/distill/summary_t2.md).
+
 ## Where the remaining error is
 
 ```bash
