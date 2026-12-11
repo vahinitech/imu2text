@@ -228,6 +228,26 @@ need their own teachers. Per seed:
 [results/distill/summary_t1.md](../results/distill/summary_t1.md) and
 [summary_t2.md](../results/distill/summary_t2.md).
 
+The gain stacks with the masked model at `--max-len 200` and five augmented
+copies. Same fold, classes and seeds, `--deterministic`,
+`cnn_bilstm_attn_masked`; the student uses `alpha` 0.7 and temperature 2,
+and its teachers are the five runs in the middle column:
+
+| | 200 steps, `--augment 2` | 200 steps, `--augment 5` | The same, distilled |
+|---|--:|--:|--:|
+| Test, mean of 5 seeds | 72.58% | 73.38% | 74.69% |
+| Paired gain over the column to the left | | +0.80 (sd 0.51) | +1.31 (sd 0.78) |
+| Seeds ahead | | 5 of 5 | 5 of 5 |
+| Case-insensitive, mean | 84.79% | 85.48% | 86.59% |
+| 5-seed vote | 74.86% | 75.64% | 76.51% |
+
+One distilled model at 74.69% matches the 5-seed vote of the plain
+configuration (74.61%) and is 2.67 points above one plain model (72.02%).
+The first column differs from that plain model in two things at once,
+masking and 200 steps, so its 0.56 points are not split between them here.
+Per seed: [results/combo/summary_aug.md](../results/combo/summary_aug.md)
+and [summary_student.md](../results/combo/summary_student.md).
+
 ## Where the remaining error is
 
 ```bash
