@@ -55,7 +55,7 @@ meaning.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -238,6 +238,86 @@ def random_crop(
     return pad
 
 
+def air_donors(
+    seqs: List[np.ndarray], min_steps: int = 8
+) -> Tuple[List[np.ndarray], List[np.ndarray]]:
+    """Real pen-in-the-air signal from the start and end of recordings.
+
+    Returns ``(lead_ins, trails)``: the steps before the first and after the
+    last step whose pen-tip force is above the median force over ``seqs``.
+    The median is a heuristic for pen on paper, not a contact detector, so
+    only the two ends of a recording are taken, never a gap inside a letter.
+    Pass training recordings only.
+    """
+    seqs = [s for s in seqs if len(s) and s.shape[1] > FORCE_IDX]
+    if not seqs:
+        return [], []
+    threshold = np.median(np.concatenate([s[:, FORCE_IDX] for s in seqs]))
+    leads, trails = [], []
+    for s in seqs:
+        down = np.flatnonzero(s[:, FORCE_IDX] > threshold)
+        if not down.size:
+            continue
+        if down[0] >= min_steps:
+            leads.append(np.asarray(s[: down[0]], dtype=np.float32))
+        if len(s) - 1 - down[-1] >= min_steps:
+            trails.append(np.asarray(s[down[-1] + 1 :], dtype=np.float32))
+    return leads, trails
+
+
+def _air_chain(pool: List[np.ndarray], n: int, rng: np.random.Generator) -> np.ndarray:
+    """``n`` steps of in-air signal: donor segments joined end to end.
+
+    Each segment after the first is shifted so its motion channels start
+    where the previous one stopped. Force is never shifted.
+    """
+    parts, have = [], 0
+    while have < n:
+        piece = pool[int(rng.integers(len(pool)))].copy()
+        if parts:
+            piece[:, :FORCE_IDX] += parts[-1][-1, :FORCE_IDX] - piece[0, :FORCE_IDX]
+        parts.append(piece)
+        have += len(piece)
+    return np.concatenate(parts)[:n]
+
+
+def air_time(
+    seq: np.ndarray,
+    rng: np.random.Generator,
+    donors: Tuple[List[np.ndarray], List[np.ndarray]],
+    max_len: int = 200,
+) -> np.ndarray:
+    """Add pen-in-the-air time before and after a recording.
+
+    Some writers start the recording long before the pen touches the paper
+    and stop it long after, so the letter sits late in a long recording.
+    Few training recordings look like that. This lengthens ``seq`` to a
+    random length up to ``max_len`` and splits the added steps at random
+    between the start and the end, so the letter can land anywhere in the
+    window. The added steps are real in-air signal from ``air_donors``,
+    shifted to meet the recording's first and last rows on the motion
+    channels, so every written value is one the sensor has produced up to a
+    constant offset. A recording already at ``max_len`` is returned as is.
+    """
+    leads, trails = donors
+    room = max_len - len(seq)
+    if room < 1 or not leads or not trails or seq.shape[1] <= FORCE_IDX:
+        return seq
+    total = int(rng.integers(1, room + 1))
+    before = int(rng.integers(0, total + 1))
+    parts = []
+    if before:
+        lead = _air_chain(leads, before, rng)
+        lead[:, :FORCE_IDX] += seq[0, :FORCE_IDX] - lead[-1, :FORCE_IDX]
+        parts.append(lead)
+    parts.append(seq.astype(np.float32, copy=False))
+    if total - before:
+        trail = _air_chain(trails, total - before, rng)
+        trail[:, :FORCE_IDX] += seq[-1, :FORCE_IDX] - trail[0, :FORCE_IDX]
+        parts.append(trail)
+    return np.concatenate(parts)
+
+
 # --------------------------------------------------------------------------- #
 # Augmentation policy
 # --------------------------------------------------------------------------- #
@@ -277,6 +357,10 @@ class AugmentationConfig:
     p_rotation: float = 0.0
     p_channel_dropout: float = 0.0
     p_crop: float = 0.0
+    # In-air time before and after the letter; 0 keeps both measured policies
+    # and their random streams unchanged.
+    p_air_time: float = 0.0
+    air_time_max_len: int = 200
 
     @classmethod
     def legacy(cls) -> "AugmentationConfig":
@@ -292,18 +376,34 @@ class AugmentationConfig:
         """
         return cls(p_rotation=0.5, p_channel_dropout=0.3, p_crop=0.3)
 
+    @classmethod
+    def extended_air(cls) -> "AugmentationConfig":
+        """The extended policy plus in-air time on three copies in ten.
+
+        Meant for ``--max-len 200``: a letter shifted past the cut is lost.
+        """
+        return cls(p_rotation=0.5, p_channel_dropout=0.3, p_crop=0.3, p_air_time=0.3)
+
 
 #: Policy name -> constructor, for the ``--aug-policy`` CLI flag.
 AUG_POLICIES = {
     "legacy": AugmentationConfig.legacy,
     "extended": AugmentationConfig.extended,
+    "extended_air": AugmentationConfig.extended_air,
 }
 
 
 def augment_one(
-    seq: np.ndarray, rng: np.random.Generator, cfg: Optional[AugmentationConfig] = None
+    seq: np.ndarray,
+    rng: np.random.Generator,
+    cfg: Optional[AugmentationConfig] = None,
+    donors: Optional[Tuple[List[np.ndarray], List[np.ndarray]]] = None,
 ) -> np.ndarray:
     """Apply the default augmentation policy to one (T, C) sequence.
+
+    ``donors`` is the ``air_donors`` pool, needed only when the policy has
+    ``p_air_time`` above 0; in-air time is added last, after every transform
+    of the recording itself.
 
     The policy is the legacy jitter+scale+mag_warp+time_warp policy, plus
     three new transforms that are physically meaningful for IMU data:
@@ -337,6 +437,8 @@ def augment_one(
         s = channel_dropout(s, rng, cfg.channel_dropout_p)
     if rng.random() < cfg.p_crop:
         s = random_crop(s, rng, cfg.crop_min_frac)
+    if cfg.p_air_time > 0 and donors is not None and rng.random() < cfg.p_air_time:
+        s = air_time(s, rng, donors, cfg.air_time_max_len)
     return s
 
 
@@ -357,10 +459,13 @@ def augment_training(
     """
     rng = np.random.default_rng(seed)
     x = list(x)
+    donors = None
+    if cfg is not None and cfg.p_air_time > 0:
+        donors = air_donors([x[j] for j in train_idx])
     new_y, new_w, new_idx = [], [], []
     for j in train_idx:
         for _ in range(n_aug):
-            x.append(augment_one(x[j], rng, cfg))
+            x.append(augment_one(x[j], rng, cfg, donors))
             new_idx.append(len(x) - 1)
             new_y.append(y[j])
             new_w.append(writers[j])

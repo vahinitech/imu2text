@@ -998,6 +998,8 @@ def main() -> None:
         help="'legacy' (default) = jitter/scale/mag-warp/time-warp, "
         "the policy behind the 71.6%% on a guessed-writer (writer-dependent) "
         "split of OnHW-chars_L; "
+        "'extended_air' is 'extended' plus pen-in-the-air time before and "
+        "after the letter, for --max-len 200; "
         "'extended' adds rotation/channel-dropout/crop, which "
         "are unmeasured on this subset",
     )
