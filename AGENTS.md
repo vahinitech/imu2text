@@ -129,6 +129,7 @@ Docs, comments, commit messages and PR bodies follow
 | `imu2text/augment.py` | augmentation policies |
 | `scripts/` | benchmark, ensemble and figure scripts |
 | `scripts/score_numbers.py` | digit, whole-number and equation accuracy from saved symbols/equations predictions |
+| `scripts/chars_diagnostics.py` | no-training reports on saved OnHW-chars predictions: vote size, accuracy by recording length, one odd run of test rows; output in `results/diagnostics/` |
 | `scripts/redecode_ctc.py` | decodes a saved Words500 refit again (exact lexicon scoring) without retraining |
 | `legacy/cnn_gnn.py` | old single-script example; do not extend |
 | `results/` | committed predictions, tables and figures; `results/tasks/` holds the symbols and equations runs, `results/ctc/` the word runs |
