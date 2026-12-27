@@ -292,3 +292,81 @@ def test_channel_dropout_holds_a_dropped_channel_at_its_mean(seq):
     assert changed.any(), "dropout never fired"
     for c in np.flatnonzero(changed):
         assert np.allclose(out[:, c], shifted[:, c].mean())
+
+
+# --------------------------------------------------------------------------- #
+# In-air time
+# --------------------------------------------------------------------------- #
+def _recording(rng, lead, body, trail):
+    """A recording with low force for ``lead`` and ``trail`` steps around it."""
+    s = rng.normal(1000.0, 50.0, size=(lead + body + trail, 13)).astype(np.float32)
+    s[:, 12] = 10.0
+    s[lead : lead + body, 12] = 900.0
+    return s
+
+
+def _pool(rng):
+    # more low-force steps than high ones, so the median force is the low level
+    return [_recording(rng, 30, 30, 25) for _ in range(6)] + [
+        _recording(rng, 0, 20, 0) for _ in range(6)
+    ]
+
+
+def test_air_donors_take_only_the_two_ends():
+    rng = np.random.default_rng(0)
+    leads, trails = A.air_donors(_pool(rng))
+    assert len(leads) == 6 and len(trails) == 6
+    assert all(len(seg) == 30 and (seg[:, 12] == 10.0).all() for seg in leads)
+    assert all(len(seg) == 25 and (seg[:, 12] == 10.0).all() for seg in trails)
+
+
+def test_air_time_keeps_the_recording_and_joins_without_a_jump():
+    rng = np.random.default_rng(1)
+    donors = A.air_donors(_pool(rng))
+    seq = _recording(rng, 0, 40, 0)
+    seen_lead = seen_trail = False
+    for _ in range(30):
+        out = A.air_time(seq, rng, donors, max_len=200)
+        assert len(seq) < len(out) <= 200 and out.dtype == np.float32
+        starts = [
+            i
+            for i in range(len(out) - len(seq) + 1)
+            if np.array_equal(out[i : i + len(seq)], seq)
+        ]
+        assert len(starts) == 1
+        (start,) = starts
+        end = start + len(seq)
+        if start:
+            seen_lead = True
+            assert np.allclose(out[start - 1, :12], seq[0, :12], atol=1e-2)
+        if end < len(out):
+            seen_trail = True
+            assert np.allclose(out[end, :12], seq[-1, :12], atol=1e-2)
+        added = np.r_[out[:start, 12], out[end:, 12]]
+        assert (added == 10.0).all()
+    assert seen_lead and seen_trail
+
+
+def test_air_time_leaves_a_full_length_recording_alone():
+    rng = np.random.default_rng(2)
+    donors = A.air_donors(_pool(rng))
+    seq = _recording(rng, 0, 200, 0)
+    assert A.air_time(seq, rng, donors, max_len=200) is seq
+    assert A.air_time(seq[:50], rng, ([], []), max_len=200).shape[0] == 50
+
+
+def test_the_air_policy_lengthens_some_copies_and_the_others_do_not():
+    rng = np.random.default_rng(3)
+    x = _pool(rng)
+    y = np.zeros(len(x), dtype=np.int64)
+    w = np.zeros(len(x), dtype=np.int64)
+    tr = np.arange(len(x))
+    cfg = A.AUG_POLICIES["extended_air"]()
+    assert cfg.p_air_time > 0 and A.AUG_POLICIES["extended"]().p_air_time == 0
+    out, *_ = A.augment_training(x, y, w, tr, 5, seed=0, cfg=cfg)
+    grown = sum(len(c) > len(x[i // 5]) for i, c in enumerate(out[len(x) :]))
+    assert 0 < grown < 5 * len(x)
+    plain, *_ = A.augment_training(
+        x, y, w, tr, 5, seed=0, cfg=A.AUG_POLICIES["extended"]()
+    )
+    assert all(len(c) == len(x[i // 5]) for i, c in enumerate(plain[len(x) :]))

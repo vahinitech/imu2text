@@ -3,8 +3,10 @@
 Results, error analysis and the accuracy ceiling for the OnHW tasks; the README
 has the short version. WI is writer-independent (whole writers held out), WD is
 writer-dependent, CRR is character recognition rate. CER and WER are error
-rates, so lower is better. Quote the official benchmark (72.5% WI) against the
-literature; the OnHW-chars_L figures only track changes within this repo.
+rates, so lower is better. Quote the official benchmark against the
+literature and say which folds: 72.5% WI is fold 0 with one seed, and the mean
+over the five folds is 69.3% ([All five folds](#all-five-folds)). The
+OnHW-chars_L figures only track changes within this repo.
 
 ## At a glance
 
@@ -14,9 +16,12 @@ right-handed writers.
 | Task | Split | Ours | Published | Details |
 |---|---|--:|--:|---|
 | OnHW-chars, 52 classes | official WI, fold 0 | **72.46** | 68.06 | [OnHW-chars](#onhw-chars-official-benchmark) |
-| OnHW-chars, 26 lower / upper | official WI | 82.45 / 86.78 | 79.48 / 85.60 | [OnHW-chars](#onhw-chars-official-benchmark) |
-| OnHW-chars, 52 classes, case-insensitive | official WI | 84.34 | n/a | [Error analysis](#where-the-remaining-error-is) |
+| OnHW-chars, 26 lower / upper | official WI, fold 0 | 82.45 / 86.78 | 79.48 / 85.60 | [OnHW-chars](#onhw-chars-official-benchmark) |
+| OnHW-chars, 52 classes, case-insensitive | official WI, fold 0 | 84.34 | n/a | [Error analysis](#where-the-remaining-error-is) |
 | OnHW-chars, 52 classes, 5-seed ensemble | official WI, fold 0 | **74.46** | n/a | [Uncertainty](uncertainty.md#results) |
+| OnHW-chars, 52 classes, mean of 5 folds and 5 seeds | official WI, folds 0 to 4 | 69.28 | 68.06 | [All five folds](#all-five-folds) |
+| OnHW-chars, 52 classes, one distilled model, same mean | official WI, folds 0 to 4 | **71.97** | n/a | [Distilling](#distilling-the-seed-vote) |
+| OnHW-chars, 52 classes, 5-seed vote of distilled models | official WI, folds 0 to 4 | **74.01** | n/a | [Distilling](#distilling-the-seed-vote) |
 | OnHW-symbols, 15 classes | official WI | 72.83 | 79.51 | [Symbols and equations](#onhw-symbols-and-onhw-equations) |
 | OnHW-equations (split), 15 classes | official WI | **87.04** | 83.88 | [Symbols and equations](#onhw-symbols-and-onhw-equations) |
 | OnHW-equations (split), digits / whole numbers | official WI, seed 0 | 87.35 / 76.10 | n/a | [Numbers](#numbers) |
@@ -169,6 +174,219 @@ stays available as `--models cnn_bilstm_attn_masked` and is not the default.
 Per seed: [results/masking/summary.md](../results/masking/summary.md), from
 `python -m scripts.compare_seeds`.
 
+### All five folds
+
+Every table above is fold 0. The archive ships five writer-independent folds,
+and they are not equally hard. The best configuration above
+(`cnn_bilstm_attn`, `--augment 2 --aug-policy extended`, label smoothing 0.1,
+LR schedule, 30 epochs), 52 classes, `--deterministic`, seeds 0 to 4 on each
+official `both/indep` fold:
+
+| Fold | Test rows | One model, mean (min to max) | 5-seed vote | Vote, case-insensitive |
+|--:|--:|--:|--:|--:|
+| 0 | 7,956 | 72.02% (71.78 to 72.31) | 74.61% | 86.44% |
+| 1 | 7,590 | 70.07% (69.42 to 70.58) | 73.07% | 84.15% |
+| 2 | 7,541 | 70.36% (69.74 to 70.88) | 73.01% | 85.08% |
+| 3 | 7,353 | 62.33% (61.55 to 63.05) | 65.81% | 77.21% |
+| 4 | 8,060 | 71.64% (71.25 to 72.34) | 73.86% | 86.20% |
+| mean | | 69.28% | 72.07% | |
+
+**Fold 0 is the easiest fold and flatters the model by 2.7 points.** The
+5-fold mean of one model is 69.28%, against 68.06% published for CNN+BiLSTM
+(Ott et al., ACM MM 2022, Table 3). I have not confirmed that the published
+figure is a 5-fold mean, so read the 1.2 point margin as indicative. Fold 3
+sits 8 to 10 points under the others, and seeds on one fold spread by about
+one point, so a fold 0 result does not carry to the other folds without a
+run. Per fold, with the abstention tables:
+[results/folds/summary.md](../results/folds/summary.md).
+
+These runs do not reproduce the absolute numbers of the masking table.
+Seeds 0 to 3 of this configuration on fold 0 average 72.06% here against
+72.45% there, with no change to `imu2text/` between the two sets. A rerun
+on the machine used here reproduced a saved run's probabilities exactly, so
+`--deterministic` repeats on one machine; my reading, not verified, is that
+it does not repeat across machines or library builds. Compare numbers only
+inside one table, or between tables that share their baseline files.
+
+### More seeds and more augmented copies
+
+Two cheap levers, both on fold 0, 52 classes, `--deterministic`, the
+configuration of the table above.
+
+Ten seeds, 0 to 9. The vote is the mean probability over k of the ten runs,
+averaged over every way of choosing k:
+
+| Seeds in the vote | 1 | 2 | 3 | 5 | 7 | 10 |
+|---|--:|--:|--:|--:|--:|--:|
+| Test, mean over subsets | 72.08% | 73.75% | 74.30% | 74.74% | 74.88% | 75.01% |
+
+Three seeds give 2.2 of the 2.9 points that ten give; past five the gain is
+under 0.3 points. From
+`python -m scripts.chars_diagnostics votes`, saved as
+[results/diagnostics/votes_fold0.md](../results/diagnostics/votes_fold0.md).
+
+Five augmented copies of each training recording instead of two
+(`--augment 5`), seeds 0 to 4, paired by seed:
+
+| | `--augment 2` | `--augment 5` |
+|---|--:|--:|
+| Test, mean of 5 seeds | 72.02% | 72.65% |
+| Paired gain | | +0.63 (sd 0.57) |
+| Seeds ahead | | 5 of 5 |
+| 5-seed vote | 74.61% | 74.95% |
+
+A small gain, between +0.1 and +1.4 by seed, for twice the training
+examples. Per seed: [results/aug5/summary.md](../results/aug5/summary.md).
+
+### Longer inputs
+
+`--max-len 100` cuts any recording longer than one second; fold 1 has 244
+of those in its test set and fold 3 has 449. The masked model at 100 and at 200
+steps, 52 classes, `--deterministic`, seeds 0 to 4, paired by seed:
+
+| Fold | 100 steps | 200 steps | Paired gain (sd) | Seeds ahead | Vote, 100 | Vote, 200 |
+|--:|--:|--:|--:|--:|--:|--:|
+| 1 | 70.21% | 70.36% | +0.15 (0.45) | 3 of 5 | 73.10% | 73.81% |
+| 3 | 63.43% | 64.39% | +0.97 (0.81) | 5 of 5 | 67.17% | 67.96% |
+
+Fold 3 gains about a point; fold 1 does not move outside its seed spread.
+200 steps doubles the padded length, which is why this was tested on the
+masked model only. Per seed:
+[results/maxlen/summary_fold1.md](../results/maxlen/summary_fold1.md) and
+[summary_fold3.md](../results/maxlen/summary_fold3.md).
+
+### Distilling the seed vote
+
+A vote over five seeds beats any one of them by about 2.6 points, but it
+runs five models per letter. Distillation (Hinton, Vinyals and Dean, 2015)
+trains one model of the same size on the vote's output, so a single model
+keeps part of that gain.
+
+The procedure has two steps, both on the same official fold and split seed:
+
+1. Train the teachers: the normal configuration, one run per seed, with
+   `--save-weights`. Each run writes its weights and a sidecar holding its
+   scaler, class order, split, sequence length and network size.
+2. Train the student: the same configuration plus `--distill` naming the
+   teacher files. Each teacher scores the student's training rows, augmented
+   copies included, in the teacher's own scaling. The student's training
+   target for a row is `(1 - alpha)` times the one-hot label plus `alpha`
+   times the teachers' mean probabilities, softened by the temperature.
+
+```bash
+# a teacher, once per seed
+python -m imu2text.models --models cnn_bilstm_attn \
+    --onhw-chars DATA --case both --dependency indep --fold 0 \
+    --augment 2 --aug-policy extended --label-smoothing 0.1 --lr-schedule \
+    --epochs 30 --seed 0 --split-seed 0 --deterministic \
+    --save-weights teachers/seed0.weights.h5 \
+    --save-predictions results/distill/teacher_seed0.npz
+
+# a student: the same line, without --save-weights, plus
+    --distill teachers/seed*.weights.h5 \
+    --distill-alpha 0.7 --distill-temperature 2
+```
+
+Only training rows get soft targets. Validation and test keep their labels,
+and no teacher sees a test row before scoring. A teacher from another split,
+sequence length or network size is refused, because a different split could
+mean it trained on the student's validation rows. Teacher weights are
+trained on OnHW and stay out of git. The code is `imu2text/distill.py`,
+tested by `tests/test_distill.py`.
+
+Official `both/indep/fold0`, writer-independent, 52 classes,
+`cnn_bilstm_attn`, `--deterministic`, seeds 0 to 4, `alpha` 0.7. The
+teachers are the five runs the students learn from:
+
+| | Teacher | Student, T = 1 | Student, T = 2 |
+|---|--:|--:|--:|
+| Test, mean of 5 seeds | 72.02% | 73.02% | 73.22% |
+| Paired gain over the teacher | | +1.00 (sd 0.87) | +1.19 (sd 0.17) |
+| Seeds ahead | | 4 of 5 | 5 of 5 |
+| Case-insensitive, mean | 84.09% | 84.98% | 85.28% |
+| 5-seed vote | 74.61% | 74.60% | 75.16% |
+
+**One model gains about 1.2 points**, a bit under half of what the vote
+gains. Temperature 2 is the one to use: its mean is only 0.2 points above
+temperature 1, but every seed gains between 1.0 and 1.4 points, where
+temperature 1 ranges from 0 to 2.1. This is fold 0 only; the other folds
+need their own teachers. Per seed:
+[results/distill/summary_t1.md](../results/distill/summary_t1.md) and
+[summary_t2.md](../results/distill/summary_t2.md).
+
+The gain stacks with the masked model at `--max-len 200` and five augmented
+copies. Same fold, classes and seeds, `--deterministic`,
+`cnn_bilstm_attn_masked`; the student uses `alpha` 0.7 and temperature 2,
+and its teachers are the five runs in the middle column:
+
+| | 200 steps, `--augment 2` | 200 steps, `--augment 5` | The same, distilled |
+|---|--:|--:|--:|
+| Test, mean of 5 seeds | 72.58% | 73.38% | 74.69% |
+| Paired gain over the column to the left | | +0.80 (sd 0.51) | +1.31 (sd 0.78) |
+| Seeds ahead | | 5 of 5 | 5 of 5 |
+| Case-insensitive, mean | 84.79% | 85.48% | 86.59% |
+| 5-seed vote | 74.86% | 75.64% | 76.51% |
+
+One distilled model at 74.69% matches the 5-seed vote of the plain
+configuration (74.61%) and is 2.67 points above one plain model (72.02%).
+The first column differs from that plain model in two things at once,
+masking and 200 steps, so its 0.56 points are not split between them here.
+Per seed: [results/combo/summary_aug.md](../results/combo/summary_aug.md)
+and [summary_student.md](../results/combo/summary_student.md).
+
+The same recipe on every official fold, each fold with its own five
+teachers. "Baseline" is the configuration of
+[All five folds](#all-five-folds); teacher and student are
+`cnn_bilstm_attn_masked` at 200 steps with `--augment 5`, and the student
+is distilled with `alpha` 0.7 and temperature 2. 52 classes,
+`--deterministic`, seeds 0 to 4:
+
+| Fold | Baseline, one model | Teacher, one model | Student, one model | Student gain over baseline (sd) | Baseline vote | Student vote |
+|--:|--:|--:|--:|--:|--:|--:|
+| 0 | 72.02% | 73.38% | 74.69% | +2.67 (0.18) | 74.61% | 76.51% |
+| 1 | 70.07% | 71.28% | 71.98% | +1.91 (0.76) | 73.07% | 74.53% |
+| 2 | 70.36% | 71.12% | 72.17% | +1.81 (0.27) | 73.01% | 74.47% |
+| 3 | 62.33% | 65.28% | 66.91% | +4.58 (0.76) | 65.81% | 69.03% |
+| 4 | 71.64% | 72.75% | 74.10% | +2.47 (0.64) | 73.86% | 75.50% |
+| mean | 69.28% | 70.76% | 71.97% | +2.69 | 72.07% | 74.01% |
+
+The student is ahead of its baseline on all 25 fold and seed pairs. One
+distilled model (71.97%) is level with the baseline's 5-seed vote (72.07%),
+one model in place of five, and a vote of five students adds two more
+points. Fold 3 gains most, 4.6 points, and most of that comes from the 200
+steps and the extra copies before distillation. The student's
+case-insensitive mean is 83.89%. The cost is in training: five teachers and
+then the student per fold, each on twice the examples and twice the padded
+length of a baseline run. Per fold:
+[results/combo/folds/summary.md](../results/combo/folds/summary.md).
+
+### In-air time augmentation
+
+Some recordings start long before the pen touches the paper
+([Long recordings](#long-recordings)). `--aug-policy extended_air` copies
+that: with probability 0.3 an augmented copy is lengthened, up to 200
+steps, with in-air stretches taken from the start and end of other training
+recordings and joined without a jump in the motion channels. The donor
+stretches come from training rows only (`imu2text/augment.py`,
+`tests/test_augment.py`). Against the teachers above (masked, 200 steps,
+`--augment 5`, no distillation), 52 classes, `--deterministic`, seeds 0 to
+4, paired by seed:
+
+| Fold | `extended` | `extended_air` | Paired gain (sd) | Seeds ahead | Vote, `extended` | Vote, `extended_air` |
+|--:|--:|--:|--:|--:|--:|--:|
+| 0 | 73.38% | 73.32% | -0.06 (0.77) | 2 of 5 | 75.64% | 75.67% |
+| 1 | 71.28% | 71.49% | +0.22 (0.45) | 3 of 5 | 74.14% | 74.44% |
+| 3 | 65.28% | 65.87% | +0.59 (0.26) | 5 of 5 | 68.56% | 69.29% |
+
+**Not the default.** Fold 3 gains 0.6 points on every seed; folds 0 and 1
+do not move outside their seed spread, and the long fold 1 recordings it
+was written for did not improve (the last column of the table under
+[Long recordings](#long-recordings)). Folds 2 and 4 are not run. I chose
+folds 1 and 3 because they have the long recordings, so the fold 3 gain is
+the favourable case, not an estimate for the benchmark. Per seed:
+`results/airtime/summary_fold0.md`, `summary_fold1.md` and
+`summary_fold3.md`.
+
 ## Where the remaining error is
 
 ```bash
@@ -246,6 +464,99 @@ give the model word context so case follows position ("cat" and "Cat"), as a
 word-level CTC model with a lexicon does (`imu2text/seq2seq.py`,
 `docs/roadmap.md`), or add a sensor that sees position, like the
 tablet-and-camera rig behind OnHW-wordsTraj.
+
+### Long recordings
+
+Case is the largest error. The second is length: a recording much longer
+than its letter is read badly. Official `both/indep` folds 1 and 3, 52
+classes, seeds 0 to 4, accuracy of one model (mean of the five) and of the
+5-seed vote, by recording length. Baseline, teacher and student are the
+columns of the five-fold table under
+[Distilling the seed vote](#distilling-the-seed-vote); the last column is
+the [in-air time augmentation](#in-air-time-augmentation).
+
+Fold 1:
+
+| Steps | Recordings | Baseline, 100 steps | Teacher, 200 steps | Student | `extended_air` |
+|---|--:|--:|--:|--:|--:|
+| 0 to 49 | 4,860 | 68.3 / 71.5 | 68.7 / 71.7 | 69.5 / 72.3 | 69.3 / 72.2 |
+| 50 to 99 | 2,486 | 78.4 / 81.1 | 79.7 / 81.6 | 80.0 / 81.9 | 79.3 / 81.9 |
+| 100 to 149 | 81 | 42.7 / 46.9 | 56.8 / 63.0 | 58.5 / 63.0 | 53.3 / 60.5 |
+| 150 to 199 | 101 | 8.1 / 11.9 | 28.7 / 39.6 | 32.5 / 41.6 | 30.3 / 37.6 |
+| 200 to 399 | 51 | 10.2 / 11.8 | 26.7 / 33.3 | 29.8 / 29.4 | 29.0 / 39.2 |
+| 400 or more | 11 | 1.8 / 0.0 | 21.8 / 27.3 | 14.5 / 18.2 | 12.7 / 9.1 |
+
+Fold 3:
+
+| Steps | Recordings | Baseline, 100 steps | Teacher, 200 steps | Student | `extended_air` |
+|---|--:|--:|--:|--:|--:|
+| 0 to 49 | 3,800 | 63.5 / 66.5 | 64.9 / 67.5 | 66.2 / 67.9 | 65.7 / 68.6 |
+| 50 to 99 | 3,104 | 64.5 / 68.2 | 66.6 / 70.1 | 68.5 / 70.8 | 66.7 / 70.2 |
+| 100 to 149 | 333 | 43.8 / 51.4 | 63.8 / 70.9 | 66.0 / 70.9 | 64.1 / 70.6 |
+| 150 to 199 | 80 | 19.2 / 22.5 | 57.5 / 65.0 | 62.8 / 63.7 | 63.0 / 72.5 |
+| 200 to 399 | 30 | 21.3 / 23.3 | 31.3 / 30.0 | 29.3 / 33.3 | 40.7 / 50.0 |
+| 400 or more | 6 | 3.3 / 0.0 | 13.3 / 16.7 | 16.7 / 16.7 | 13.3 / 16.7 |
+
+Reading 200 steps instead of 100 repairs fold 3 up to 200 steps (19% to
+58% in the 150 to 199 row) and explains most of that fold's gain. It does
+not repair fold 1, where the same row stays at 29 to 33%. Past 200 steps
+both folds stay under 41% for one model, on 62 and 36 recordings. The rows
+are small: 244 recordings of 100 steps or more in fold 1 are 3.2% of its
+test set, so reading them as well as the rest would add about 1.1 points
+there. From
+`python -m scripts.chars_diagnostics lengths`, saved as
+[results/diagnostics/lengths_fold1.md](../results/diagnostics/lengths_fold1.md)
+and [lengths_fold3.md](../results/diagnostics/lengths_fold3.md).
+
+Many of fold 1's long recordings sit in one run of consecutive test rows. The
+test set is stored session by session with the letters in alphabet order,
+and 177 recordings between rows 1044 and 1299, about three and a half
+alphabets, differ from the rest:
+
+| Median per recording | The 177 rows | Other test rows | Training rows |
+|---|--:|--:|--:|
+| Length, steps | 180 | 43 | 43 |
+| Steps with the pen on paper | 31 | 36 | 36 |
+| Step-to-step change on paper, front accelerometer | 4,951 | 1,547 | 1,490 |
+| The same, rear accelerometer | 771 | 533 | 482 |
+| The same, gyroscope | 347 | 211 | 191 |
+
+The window is almost six times the letter, and the front accelerometer,
+the one near the tip, changes 3.2 times more from step to step while
+writing. Only 0.56% of training recordings are that rough. "On paper" is
+tip force above 300 counts, a heuristic, as in `scripts/length_study.py`.
+
+The five fold 1 teachers on those rows, with the input changed at test
+time. This probes the saved models; it is not a method, and none of these
+numbers is a benchmark result:
+
+| Input | The 177 rows, one model / vote | 604 other rows, one model / vote |
+|---|--:|--:|
+| As recorded | 26.3% / 33.9% | 72.9% / 74.7% |
+| Cropped to the writing, 10 steps each side | 35.5% / 44.6% | 72.9% / 74.7% |
+| Cropped, 30 steps each side | 26.0% / 34.5% | 72.9% / 74.7% |
+| Accelerometers averaged over 5 steps | 25.3% / 29.9% | 72.9% / 76.8% |
+| Cropped and averaged | 38.5% / 42.9% | 72.9% / 76.8% |
+| Force channel set to the training median | 6.3% / 6.2% | 46.3% / 51.7% |
+
+Cropping recovers about 9 points and averaging none, so the rows stay
+near 40% against 73% elsewhere. The 120 rows that follow them in the same
+alphabet sequence score 76.0% / 80.8% as recorded. My reading is that the
+hand did not change and the recording conditions did, for one stretch. The
+data cannot say what changed. I stopped here: a full repair of these rows
+is worth about 1 point on fold 1 and 0.2 on the 5-fold mean. On the 604
+other rows the vote moves by 2 points under averaging while the single
+models do not; with 604 rows that is inside the sampling error and I do
+not read it as a gain.
+
+The last row matters more than the odd rows. With the force channel
+flattened, ordinary recordings drop from 73% to 46%: the model leans
+heavily on tip force. A pen whose force sensor has a
+different range or zero level than the OnHW pen will lose more than
+anything in this section. From
+`python -m scripts.chars_diagnostics block`, which needs the fold 1
+teacher weights (not in git), saved as
+[results/diagnostics/block_fold1.md](../results/diagnostics/block_fold1.md).
 
 ## OnHW-symbols and OnHW-equations
 
